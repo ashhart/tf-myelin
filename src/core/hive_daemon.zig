@@ -7,8 +7,9 @@ const HiveConfig = config_module.HiveConfig;
 const Allocator = std.mem.Allocator;
 pub const max_retry_entries: usize = 512;
 pub const max_published_entries: usize = 512;
-pub const max_budget_entries: usize = 1024;
-pub const budget_window_ms: i64 = 60_000;
+const thermal = @import("hive_thermal_budget.zig");
+pub const max_budget_entries = thermal.max_entries;
+pub const budget_window_ms = thermal.window_ms;
 pub const max_error_bytes: usize = 200;
 pub const VerifyResult = enum { verified, refused_signature, refused_exactness, busy, transient_error };
 pub const ActivateResult = enum { activated, busy, transient_error };
@@ -88,7 +89,6 @@ pub const TickOutcome = struct {
 };
 const RetryEntry = struct { key: [64]u8 = undefined, attempts: u16 = 0, permanent: bool = false, next_retry_ms: i64 = 0, last_seq: u64 = 0 };
 const PublishedEntry = struct { key: [64]u8, seq: u64 };
-const BudgetSample = struct { at_ms: i64, ms: f64 };
 const RetryState = enum { due, backoff, permanent };
 pub const HiveDaemon = struct {
     io: std.Io,
@@ -112,11 +112,10 @@ pub const HiveDaemon = struct {
     retry_seq: u64 = 0,
     published_len: usize = 0,
     published_seq: u64 = 0,
-    budget_len: usize = 0,
     error_len: usize = 0,
     retry_entries: [max_retry_entries]RetryEntry = undefined,
     published_entries: [max_published_entries]PublishedEntry = undefined,
-    budget_entries: [max_budget_entries]BudgetSample = undefined,
+    thermal_budget: thermal.Budget = .{},
     error_bytes: [max_error_bytes]u8 = undefined,
     landscape: ?*landscape_mod.Landscape = null,
     env_key_buf: [landscape_mod.max_env_key_bytes]u8 = @splat(0),
@@ -531,34 +530,11 @@ pub const HiveDaemon = struct {
         }
         self.published_entries[oldest] = .{ .key = key.*, .seq = self.published_seq };
     }
-    fn pruneBudgetLocked(self: *HiveDaemon, now_ms: i64) void {
-        var keep: usize = 0;
-        for (self.budget_entries[0..self.budget_len]) |sample| {
-            if (now_ms -| sample.at_ms < budget_window_ms) {
-                self.budget_entries[keep] = sample;
-                keep += 1;
-            }
-        }
-        self.budget_len = keep;
-    }
     fn budgetUsedLocked(self: *HiveDaemon, now_ms: i64) f64 {
-        self.pruneBudgetLocked(now_ms);
-        var total: f64 = 0;
-        for (self.budget_entries[0..self.budget_len]) |sample| total += sample.ms;
-        return total;
+        return self.thermal_budget.used(now_ms);
     }
     fn chargeBudgetLocked(self: *HiveDaemon, at_ms: i64, ms: f64) void {
-        self.pruneBudgetLocked(at_ms);
-        const charge = if (std.math.isFinite(ms) and ms > 0) ms else 0;
-        if (charge == 0) return;
-        if (self.budget_len >= max_budget_entries) {
-            // Keep every live charge; coalescing delays expiry to the newer sample.
-            self.budget_entries[1].ms += self.budget_entries[0].ms;
-            for (0..max_budget_entries - 1) |i| self.budget_entries[i] = self.budget_entries[i + 1];
-            self.budget_len = max_budget_entries - 1;
-        }
-        self.budget_entries[self.budget_len] = .{ .at_ms = at_ms, .ms = charge };
-        self.budget_len += 1;
+        self.thermal_budget.charge(at_ms, ms);
     }
 };
 fn elapsedMs(start_ms: i64, end_ms: i64) f64 {

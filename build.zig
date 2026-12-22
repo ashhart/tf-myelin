@@ -62,6 +62,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "hive-canonical", .path = "src/core/hive_canonical_test.zig" },
         .{ .name = "hive-config", .path = "src/core/hive_config_test.zig" },
         .{ .name = "hive-daemon", .path = "src/core/hive_daemon_test.zig" },
+        .{ .name = "hive-thermal-budget", .path = "src/core/hive_thermal_budget_test.zig" },
         .{ .name = "hive-client", .path = "src/core/hive_client_test.zig" },
         .{ .name = "hive-engine", .path = "src/core/hive_engine_test.zig" },
         .{ .name = "hive-cli", .path = "src/core/hive_cli_test.zig" },
