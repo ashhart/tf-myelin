@@ -98,6 +98,30 @@ fn writeAtomic(io: Io, path: []const u8, bytes: []const u8) !void {
     }
     return error.TempNameExhausted;
 }
+/// Reuse the existing private atomic replacement for small local coordinator
+/// checkpoints. The caller validates its own format and owns exclusive access
+/// to the directory. This is not an authenticated remote file API.
+pub fn writePrivateCheckpoint(io: Io, path: []const u8, bytes: []const u8) !void {
+    if (bytes.len > max_snapshot_bytes) return error.Oversized;
+    try writeAtomic(io, path, bytes);
+}
+pub fn readPrivateCheckpoint(a: Allocator, io: Io, path: []const u8) ![]u8 {
+    try validatePath(path);
+    const parts = splitPath(path);
+    var dir = try Io.Dir.cwd().openDir(io, parts.dir, .{});
+    defer dir.close(io);
+    try rejectSymlink(dir, io, parts.base);
+    const file = try dir.openFile(io, parts.base, .{ .follow_symlinks = false });
+    defer file.close(io);
+    const st = try file.stat(io);
+    if (st.kind != .file) return error.UnsafePath;
+    if (st.size > max_snapshot_bytes) return error.Oversized;
+    const bytes = try a.alloc(u8, @intCast(st.size));
+    errdefer a.free(bytes);
+    if (try file.readPositionalAll(io, bytes, 0) != bytes.len) return error.CorruptSnapshot;
+    return bytes;
+}
+
 fn lowerHex(s: []const u8) bool {
     for (s) |c| if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'))) return false;
     return true;
