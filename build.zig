@@ -52,6 +52,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "hive-reputation", .path = "src/core/hive_reputation_test.zig" },
         .{ .name = "hive-journal", .path = "src/core/hive_journal_test.zig" },
         .{ .name = "hive-work-protocol", .path = "src/core/hive_work_protocol_test.zig" },
+        .{ .name = "hive-artifact-admission", .path = "src/core/hive_artifact_admission_test.zig" },
         .{ .name = "hive-metrics", .path = "src/core/hive_metrics_test.zig" },
         .{ .name = "hive-allele-diff", .path = "src/core/hive_allele_diff_test.zig" },
         .{ .name = "hive-hgt", .path = "src/core/hive_hgt_test.zig" },

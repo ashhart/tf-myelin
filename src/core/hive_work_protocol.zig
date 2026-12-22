@@ -163,7 +163,7 @@ pub fn Book(comptime capacity: usize) type {
 // no raw host memory/ABI serialization. Digest detects corruption, NOT
 // malicious rewriting by a party able to change both bytes and digest.
 const checkpoint_magic = "MYWORK1\x00";
-const work_wire_bytes = 164;
+pub const work_wire_bytes = 164;
 const record_wire_bytes = work_wire_bytes + 1 + 8 + 32 + 8 + 1 + 32 + 32;
 const header_wire_bytes = checkpoint_magic.len + 4 + 8;
 const Cursor = struct {
@@ -214,6 +214,21 @@ fn readWork(r: *Reader) !Work {
     for (&shape) |*n| n.* = try r.number(u32);
     return .{ .kind = kind, .data_class = data_class, .operation = operation, .rank = fields[3], .unroll = fields[4], .lanes = fields[5], .env = env, .model = model, .kernel_abi = abi, .oracle = oracle, .shape = shape, .tile = try r.number(u16), .seed = try r.number(u64), .receipt_bytes = try r.number(u32) };
 }
+/// Exact fixed-width descriptor: no extensions, strings, or trailing bytes.
+pub fn encodeWork(work: Work) [work_wire_bytes]u8 {
+    var bytes: [work_wire_bytes]u8 = undefined;
+    var c: Cursor = .{ .bytes = &bytes };
+    writeWork(&c, work);
+    return bytes;
+}
+pub fn decodeWork(bytes: []const u8, policy: Policy) !Work {
+    if (bytes.len != work_wire_bytes) return error.InvalidDescriptorLength;
+    var r: Reader = .{ .bytes = bytes };
+    const work = try readWork(&r);
+    try work.validate(policy);
+    return work;
+}
+
 /// Encode compact local state. Caller must commit atomically before sending
 /// a lease/result acknowledgement. Public transport/replication isn't enabled.
 pub fn checkpoint(comptime capacity: usize, book: *const Book(capacity), a: std.mem.Allocator) ![]u8 {
