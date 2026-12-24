@@ -1,5 +1,7 @@
 //! Strict 0-ULP multi-buffer GPU verification & interleaved A-B-B-A benchmarking for all Open Kernel classes.
 const std = @import("std");
+const host = @import("root");
+const league = if (@hasDecl(host, "myelin_contributions")) host.myelin_contributions else void;
 const mtl = @import("metal");
 const ok = @import("open_kernels.zig");
 const day0 = @import("open_verify_day0.zig");
@@ -452,7 +454,10 @@ pub fn verifySingleOut(
     if (!std.mem.eql(u8, r_out.contents()[0..out_bytes], c_out.contents()[0..out_bytes])) {
         return .{ .passed_exact = false, .bit_exact = false, .max_abs_err = maxDiffBf16(r_out.contents()[0..out_bytes], c_out.contents()[0..out_bytes]) };
     }
-    return abbaOpen(runner, exact_ref, bench_base, base_launch, cand, cand_launch, r_out, r_out, r_out, c_out, c_out, c_out);
+    const evidence = if (league != void) league.witness(r_out.contents()[0..out_bytes], "") else null;
+    var result = try abbaOpen(runner, exact_ref, bench_base, base_launch, cand, cand_launch, r_out, r_out, r_out, c_out, c_out, c_out);
+    result.league_witness = evidence;
+    return result;
 }
 
 pub fn abbaOpen(

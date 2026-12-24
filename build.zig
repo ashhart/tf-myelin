@@ -1,4 +1,4 @@
-//! Standalone Zig 0.17 build for `ashhart/tf-myelin` (Pure-Zig Myelin + Hive package).
+//! Standalone Zig 0.17 build for `ashhart/tf-myelin` (Pure-Zig Myelin + Canonical Hive v1 package).
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
@@ -11,12 +11,25 @@ pub fn build(b: *std.Build) void {
 
     // Named modules exported for TensorFold when built with `-Dmyelin=true`.
     const hive_engine_mod = b.addModule("hive_engine", .{ .root_source_file = b.path("src/core/hive_engine.zig") });
+    const hive_v1_mod = b.addModule("hive_v1", .{
+        .root_source_file = b.path("src/hive_v1_pkg.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    _ = b.addModule("league", .{
+        .root_source_file = b.path("src/league/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
     _ = b.addModule("core_root", .{ .root_source_file = b.path("src/core/root.zig") });
     _ = b.addModule("day0_admit", .{ .root_source_file = b.path("src/core/day0_admit.zig") });
     _ = b.addModule("myelin_contract", .{ .root_source_file = b.path("src/core/myelin_contract.zig") });
     _ = b.addModule("cuda_root", .{ .root_source_file = b.path("src/cuda/root.zig") });
     const server_routes_mod = b.addModule("server_routes", .{ .root_source_file = b.path("src/server/routes.zig") });
     server_routes_mod.addImport("hive_engine", hive_engine_mod);
+    server_routes_mod.addImport("tf_myelin_hive_v1", hive_v1_mod);
     const hive_routes_mod = b.addModule("hive_routes", .{ .root_source_file = b.path("src/server/myelin_hive_routes.zig") });
     hive_routes_mod.addImport("hive_engine", hive_engine_mod);
     _ = b.addModule("native_day0_cuda", .{ .root_source_file = b.path("src/native/day0_cuda.zig") });
@@ -30,6 +43,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
     });
+    cli_mod.addImport("tf_myelin_hive_v1", hive_v1_mod);
     const cli_exe = b.addExecutable(.{ .name = "hive-cli", .root_module = cli_mod });
     b.installArtifact(cli_exe);
     const cli_step = b.step("hive-cli", "Build the operational Pure-Zig Myelin Hive CLI");
@@ -38,6 +52,9 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run standalone Pure-Zig Myelin & Hive host tests");
 
     const standalone_tests = [_]struct { name: []const u8, path: []const u8 }{
+        .{ .name = "hive-v1-e2e", .path = "src/hive_v1_e2e_test.zig" },
+        .{ .name = "hive-league", .path = "src/league/test.zig" },
+        .{ .name = "cache-io", .path = "src/core/cache_io.zig" },
         .{ .name = "myelin-contract", .path = "src/core/myelin_contract.zig" },
         .{ .name = "day0-admit", .path = "src/core/day0_admit_test.zig" },
         .{ .name = "hive-store", .path = "src/core/hive_store_test.zig" },
@@ -71,9 +88,14 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         mod.addImport("hive_engine", hive_engine_mod);
+        if (std.mem.eql(u8, spec.name, "hive-cli-main")) {
+            mod.addImport("tf_myelin_hive_v1", hive_v1_mod);
+        }
         const test_exe = b.addTest(.{ .name = spec.name, .root_module = mod });
         compile_step.dependOn(&test_exe.step);
         const run = b.addRunArtifact(test_exe);
+        const one = b.step(b.fmt("test-{s}", .{spec.name}), spec.name);
+        one.dependOn(&run.step);
         test_step.dependOn(&run.step);
     }
 }

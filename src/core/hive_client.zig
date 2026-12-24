@@ -1,4 +1,4 @@
-//! Pure-Zig Myelin Hive registry HTTP/HTTPS sync client (ML-DSA-65 signed envelopes).
+//! Legacy PCKG v2 client (/v1/genomes, /v1/votes); superseded by src/hive_v1 (tensorfold.myelin.hive.v1).
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
