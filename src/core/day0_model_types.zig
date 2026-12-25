@@ -1,7 +1,7 @@
 //! Core Day-0 checkpoint weight references, layer structs, and runtime config conversion.
 const mtl = @import("metal");
 const st = @import("tf_host").safetensors;
-const admit = @import("day0_admit.zig");
+const admit = @import("tf_myelin_day0_admit");
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 

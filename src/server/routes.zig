@@ -3,6 +3,7 @@ const std = @import("std");
 const api = @import("engine_api");
 const json = @import("json");
 const hive_routes = @import("myelin_hive_routes.zig");
+const hive_v1 = @import("tf_myelin_hive_v1");
 const runtime_mod = @import("myelin_hive_runtime.zig");
 const prod = @import("myelin_install_producer.zig");
 pub const HiveRuntime = runtime_mod.HiveRuntime;
@@ -305,6 +306,58 @@ pub fn Handler(comptime Host: type) type {
         /// GET /v1/myelin/hive/landscape: this server's observed fitness landscape, redacted for non-owners.
         pub fn hiveLandscape(srv: *Server, conn: *Conn, a: Allocator) void {
             dispatchHiveRead(srv, conn, a, .landscape);
+        }
+
+        /// POST /v1/myelin/hive/sync: runs one canonical Hive v1 sync pass under owner/admin authorization.
+        pub fn hiveSync(srv: *Server, conn: *Conn, a: Allocator) void {
+            if (!keyless_local.authorizeAdmin(srv, conn, a, "sync Myelin Hive schedules", true)) return;
+            const raw = readBodyOrRefuse(conn, a) orelse return;
+            if (srv.draining.load(.seq_cst)) return routes.sendDraining(conn, "{\"status\":\"draining\"}");
+            if (srv.config.confidential) return conn.sendJson(403, "{\"error\":\"hive_disabled_confidential\"}");
+            var chip_override: ?[]const u8 = null;
+            if (raw.len > 0) {
+                const val = switch (json.parse(a, raw) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}")) {
+                    .ok => |v| v,
+                    .err => return conn.sendJson(400, "{\"error\":\"invalid JSON body\"}"),
+                };
+                if (val.strField("chip_sku")) |cs| {
+                    if (!hive_v1.protocol.isValidChipSku(cs)) return conn.sendJson(400, "{\"error\":\"invalid chip_sku\"}");
+                    chip_override = cs;
+                }
+            }
+            var env = hive_v1.store.envFromProcess(a) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}");
+            defer env.deinit();
+            if (hive_v1.store.hubDisabled(&env)) return conn.sendJson(409, "{\"error\":\"hive_disabled_local_only\"}");
+            const loc = hive_v1.store.configDirPath(a, &env) catch return conn.sendJson(500, "{\"error\":\"config_path_unavailable\"}");
+            var dir = hive_v1.store.openPrivateDir(srv.io, loc, false) catch |err| switch (err) {
+                error.FileNotFound => return conn.sendJson(409, "{\"error\":\"hive_off\"}"),
+                else => return conn.sendJson(500, "{\"error\":\"hive_config_error\"}"),
+            };
+            defer dir.close(srv.io);
+            var cfg = hive_v1.store.loadConfig(a, srv.io, dir) catch return conn.sendJson(500, "{\"error\":\"hive_config_error\"}");
+            if (cfg.mode == .off) return conn.sendJson(409, "{\"error\":\"hive_off\"}");
+            const res = hive_v1.sync_ops.runSync(a, srv.io, &env, dir, &cfg, chip_override, false) catch |err| {
+                const code: u16 = switch (err) {
+                    error.SignatureInvalid, error.UnsignedManifest, error.PublicKeyMismatch, error.RollbackRevision, error.ScheduleIdMismatch => 502,
+                    error.UrlRefused, error.InvalidHubUrl, error.InvalidChipSku => 400,
+                    else => 503,
+                };
+                const err_body = std.fmt.allocPrint(a, "{{\"ok\":false,\"error\":\"{s}\"}}", .{@errorName(err)}) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}");
+                return conn.sendJson(code, err_body);
+            };
+            const body = std.fmt.allocPrint(a, "{f}", .{std.json.fmt(.{
+                .ok = true,
+                .schema = hive_v1.protocol.schema_version,
+                .mode = res.mode.name(),
+                .chip_sku = res.chip_sku,
+                .submitted = res.submitted,
+                .promoted = res.promoted,
+                .manifest_revision = res.manifest_revision,
+                .winners = res.winners,
+                .candidates = res.candidates,
+                .manifest_signed = res.signed,
+            }, .{})}) catch return conn.sendJson(500, "{\"error\":\"out of memory\"}");
+            conn.sendJson(200, body);
         }
 
         const HiveRead = enum { status, landscape };

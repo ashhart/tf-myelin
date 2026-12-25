@@ -277,7 +277,7 @@ pub fn Impl(comptime NativeHost: type) type {
             if (o.myelin_day0) {
                 problem.* = try std.fmt.allocPrint(a, "Myelin Day-0 cannot serve {s} ({s}): {s}", .{ o.dir, o.model_type, why });
             } else {
-                problem.* = try std.fmt.allocPrint(a, "{s} (Myelin Day-0: {s})", .{ try @import("no_backend.zig").message(a, o.model_type), why });
+                problem.* = try std.fmt.allocPrint(a, "{s} (Myelin Day-0: {s})", .{ try NativeHost.noBackendMessage(a, o.model_type), why });
             }
             return null;
         }

@@ -1,5 +1,7 @@
 //! Autonomous Day-0 CUDA autotuner: idle-gated live 0-ULP NVRTC evolution, hot-swap slots, undo, chip cache.
 const std = @import("std");
+const host = @import("root");
+const league = if (@hasDecl(host, "myelin_contributions")) host.myelin_contributions else void;
 const Driver = @import("tf_cuda").Driver;
 const Function = @import("tf_cuda").Function;
 const Stream = @import("tf_cuda").Stream;
@@ -300,6 +302,7 @@ pub const Day0CudaTuner = struct {
         t.spec_journal[j_idx] = t.active_spec;
 
         t.slot.commitVerified(self.gpa, compiled.mod, compiled.func, compiled.launch.base, compiled.source, compiled.sha256, eval);
+        if (league != void) league.promoted(.cuda, self.chip_name, t.key, compiled.genome, eval);
         t.active_spec = compiled.launch;
         t.best_genome = compiled.genome;
         t.best_us = eval.candidate_us;
