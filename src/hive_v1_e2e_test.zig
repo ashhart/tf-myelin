@@ -89,6 +89,41 @@ test "hive v1 protocol: strict zero-lossy 0-ULP validation, 11-key allowlist, an
     try t.expectEqualStrings("{\"a\":{\"b\":2,\"d\":true},\"z\":1}", canon);
 }
 
+test "hive v1 outbox count validates, caps, and preserves the local file" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try t.expectEqual(@as(usize, 0), store.countOutbox(t.allocator, t.io, tmp.dir));
+
+    const file_permissions: std.Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
+    var out: std.Io.Writer.Allocating = .init(t.allocator);
+    defer out.deinit();
+    try out.writer.writeAll(" \t\r\n{invalid}\n \t");
+    try out.writer.writeAll(valid_payload ++ "\r\n");
+    try tmp.dir.writeFile(t.io, .{
+        .sub_path = store.outbox_leaf,
+        .data = out.written(),
+        .flags = .{ .permissions = file_permissions },
+    });
+    try t.expectEqual(@as(usize, 1), store.countOutbox(t.allocator, t.io, tmp.dir));
+
+    for (0..store.max_outbox_entries) |_| try out.writer.writeAll(confirm_payload ++ "\n");
+    try tmp.dir.writeFile(t.io, .{
+        .sub_path = store.outbox_leaf,
+        .data = out.written(),
+        .flags = .{ .permissions = file_permissions },
+    });
+    const read = try store.readOutbox(t.allocator, t.io, tmp.dir);
+    defer {
+        for (read) |entry| t.allocator.free(entry);
+        t.allocator.free(read);
+    }
+    try t.expectEqual(store.max_outbox_entries, read.len);
+    try t.expectEqual(read.len, store.countOutbox(t.allocator, t.io, tmp.dir));
+    const after = try tmp.dir.readFileAlloc(t.io, store.outbox_leaf, t.allocator, .limited(store.max_outbox_bytes));
+    defer t.allocator.free(after);
+    try t.expectEqualStrings(out.written(), after);
+}
+
 test "hive v1 e2e: full loop status -> contribute -> submit -> sync -> fetch -> off with zero-PII assertions" {
     var hub = try mock_mod.MockHub.open();
     defer hub.close();
