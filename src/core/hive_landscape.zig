@@ -180,6 +180,58 @@ fn canonicalPair(a_id: []const u8, b_id: []const u8) error{DuplicatePairAllele}!
     return if (ord == .lt) .{ a_id, b_id } else .{ b_id, a_id };
 }
 
+const PairIndex = struct {
+    entries: [max_pair_records]*const PairEntry = undefined,
+    len: usize = 0,
+
+    fn init(pairs: []const PairEntry, env_key: []const u8) PairIndex {
+        var self: PairIndex = .{};
+        for (pairs) |*entry| {
+            if (!std.mem.eql(u8, entry.env_key, env_key)) continue;
+            self.entries[self.len] = entry;
+            self.len += 1;
+        }
+        std.mem.sort(*const PairEntry, self.entries[0..self.len], {}, before);
+        return self;
+    }
+
+    fn order(entry: *const PairEntry, a_id: []const u8, b_id: []const u8) std.math.Order {
+        const a = std.mem.order(u8, entry.allele_a, a_id);
+        return if (a == .eq) std.mem.order(u8, entry.allele_b, b_id) else a;
+    }
+
+    fn before(_: void, a: *const PairEntry, b: *const PairEntry) bool {
+        return order(a, b.allele_a, b.allele_b) == .lt;
+    }
+
+    fn status(self: *const PairIndex, a_id: []const u8, b_id: []const u8) FitnessStatus {
+        var lo: usize = 0;
+        var hi = self.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (order(self.entries[mid], a_id, b_id) == .lt) lo = mid + 1 else hi = mid;
+        }
+        if (lo == self.len or order(self.entries[lo], a_id, b_id) != .eq) return .unknown;
+        return self.entries[lo].stats.classify();
+    }
+};
+
+const TopRecommendations = struct {
+    entries: [max_recommendations]Recommendation = undefined,
+    len: usize = 0,
+    cap: usize,
+
+    fn add(self: *TopRecommendations, rec: Recommendation) void {
+        if (self.len == self.cap and !recBefore({}, rec, self.entries[self.len - 1])) return;
+        var at = @min(self.len, self.cap - 1);
+        while (at > 0 and recBefore({}, rec, self.entries[at - 1])) : (at -= 1) {
+            self.entries[at] = self.entries[at - 1];
+        }
+        self.entries[at] = rec;
+        self.len = @min(self.len + 1, self.cap);
+    }
+};
+
 pub const Landscape = struct {
     allocator: Allocator,
     io: std.Io,
@@ -308,22 +360,23 @@ pub const Landscape = struct {
         const cap = @min(limit, max_recommendations);
         if (cap == 0) return a.alloc(Recommendation, 0);
 
-        var recs: std.ArrayList(Recommendation) = .empty;
-        errdefer recs.deinit(a);
+        var recs: TopRecommendations = .{ .cap = cap };
+        const pair_index = PairIndex.init(self.pairs.items, env_key);
 
         // 1. Untested pairs formed from individually promising alleles in `env_key`.
-        var local_promising: std.ArrayList(AlleleEntry) = .empty;
-        defer local_promising.deinit(a);
-        for (self.alleles.items) |e| {
+        var local_promising: [max_allele_records]*const AlleleEntry = undefined;
+        var promising_len: usize = 0;
+        for (self.alleles.items) |*e| {
             if (std.mem.eql(u8, e.env_key, env_key) and e.stats.classify() == .promising) {
-                try local_promising.append(a, e);
+                local_promising[promising_len] = e;
+                promising_len += 1;
             }
         }
-        for (local_promising.items, 0..) |ea, i| {
-            for (local_promising.items[i + 1 ..]) |eb| {
+        for (local_promising[0..promising_len], 0..) |ea, i| {
+            for (local_promising[i + 1 .. promising_len]) |eb| {
                 const pair = canonicalPair(ea.allele_id, eb.allele_id) catch continue;
-                if (self.pairStatus(env_key, pair[0], pair[1]) != .unknown) continue;
-                try recs.append(a, .{
+                if (pair_index.status(pair[0], pair[1]) != .unknown) continue;
+                recs.add(.{
                     .kind = .untested_promising_pair,
                     .allele_a = pair[0],
                     .allele_b = pair[1],
@@ -335,9 +388,9 @@ pub const Landscape = struct {
         // 2. Cross-environment HGT/transfer candidates promising elsewhere and unknown/non-poor in `env_key`.
         for (self.pairs.items) |p| {
             if (std.mem.eql(u8, p.env_key, env_key) or p.stats.classify() != .promising) continue;
-            if (self.pairStatus(env_key, p.allele_a, p.allele_b) != .unknown) continue;
+            if (pair_index.status(p.allele_a, p.allele_b) != .unknown) continue;
             if (self.alleleStatus(env_key, p.allele_a) == .toxic or self.alleleStatus(env_key, p.allele_b) == .toxic) continue;
-            try recs.append(a, .{
+            recs.add(.{
                 .kind = .cross_env_transfer,
                 .allele_a = p.allele_a,
                 .allele_b = p.allele_b,
@@ -348,7 +401,7 @@ pub const Landscape = struct {
         for (self.alleles.items) |e| {
             if (std.mem.eql(u8, e.env_key, env_key) or e.stats.classify() != .promising) continue;
             if (self.alleleStatus(env_key, e.allele_id) != .unknown) continue;
-            try recs.append(a, .{
+            recs.add(.{
                 .kind = .cross_env_transfer,
                 .allele_a = e.allele_id,
                 .source_env = e.env_key,
@@ -357,20 +410,15 @@ pub const Landscape = struct {
         }
 
         // 3. Promising mutation bases in `env_key`.
-        for (local_promising.items) |e| {
-            try recs.append(a, .{
+        for (local_promising[0..promising_len]) |e| {
+            recs.add(.{
                 .kind = .mutation_base,
                 .allele_a = e.allele_id,
                 .score_bps = e.stats.mean_delta_bps,
             });
         }
 
-        std.mem.sort(Recommendation, recs.items, {}, recBefore);
-        const keep = @min(recs.items.len, cap);
-        const out = try a.alloc(Recommendation, keep);
-        @memcpy(out, recs.items[0..keep]);
-        recs.deinit(a);
-        return out;
+        return a.dupe(Recommendation, recs.entries[0..recs.len]);
     }
 
     pub fn toJsonForEnv(self: *const Landscape, a: Allocator, env_filter: ?[]const u8) LandscapeError![]u8 {

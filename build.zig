@@ -73,6 +73,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "hive-allele-diff", .path = "src/core/hive_allele_diff_test.zig" },
         .{ .name = "hive-hgt", .path = "src/core/hive_hgt_test.zig" },
         .{ .name = "hive-landscape", .path = "src/core/hive_landscape_test.zig" },
+        .{ .name = "hive-landscape-topk", .path = "src/core/hive_landscape_topk_test.zig" },
         .{ .name = "hive-routes", .path = "src/server/myelin_hive_routes_test.zig" },
         .{ .name = "hive-runtime", .path = "src/server/myelin_hive_runtime_test.zig" },
         .{ .name = "install-producer", .path = "src/server/myelin_install_observation_test.zig" },
