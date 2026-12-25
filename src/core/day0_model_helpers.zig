@@ -2,7 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const st = @import("tf_host").safetensors;
-const admit = @import("day0_admit.zig");
+const admit = @import("tf_myelin_day0_admit");
 const ty = @import("day0_model_types.zig");
 const Allocator = std.mem.Allocator;
 
