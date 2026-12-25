@@ -231,6 +231,25 @@ pub fn detectHostChipSku(a: Allocator, env: *const std.process.Environ.Map) ![]c
     return a.dupe(u8, fallback);
 }
 
+const OutboxLines = struct {
+    lines: std.mem.SplitIterator(u8, .scalar),
+    remaining: usize = max_outbox_entries,
+
+    fn next(self: *OutboxLines, a: Allocator) ?[]const u8 {
+        if (self.remaining == 0) return null;
+        while (self.lines.next()) |line| {
+            const trimmed = std.mem.trim(u8, line, " \t\r");
+            if (trimmed.len == 0) continue;
+            var arena = std.heap.ArenaAllocator.init(a);
+            defer arena.deinit();
+            _ = protocol.validateSubmissionJson(arena.allocator(), trimmed) catch continue;
+            self.remaining -= 1;
+            return trimmed;
+        }
+        return null;
+    }
+};
+
 pub fn readOutbox(a: Allocator, io: Io, dir: Io.Dir) ![][]const u8 {
     const raw = (try readPrivateFile(a, io, dir, outbox_leaf, max_outbox_bytes)) orelse return &.{};
     defer a.free(raw);
@@ -239,15 +258,11 @@ pub fn readOutbox(a: Allocator, io: Io, dir: Io.Dir) ![][]const u8 {
         for (list.items) |item| a.free(item);
         list.deinit(a);
     }
-    var it = std.mem.splitScalar(u8, raw, '\n');
-    while (it.next()) |line| {
-        const trimmed = std.mem.trim(u8, line, " \t\r");
-        if (trimmed.len == 0) continue;
-        if (list.items.len >= max_outbox_entries) break;
-        var arena = std.heap.ArenaAllocator.init(a);
-        defer arena.deinit();
-        _ = protocol.validateSubmissionJson(arena.allocator(), trimmed) catch continue;
-        try list.append(a, try a.dupe(u8, trimmed));
+    var entries = OutboxLines{ .lines = std.mem.splitScalar(u8, raw, '\n') };
+    while (entries.next(a)) |entry| {
+        const copy = try a.dupe(u8, entry);
+        errdefer a.free(copy);
+        try list.append(a, copy);
     }
     return list.toOwnedSlice(a);
 }
@@ -298,12 +313,11 @@ pub fn appendOutbox(a: Allocator, io: Io, dir: Io.Dir, payload_json: []const u8)
 }
 
 pub fn countOutbox(a: Allocator, io: Io, dir: Io.Dir) usize {
-    const items = readOutbox(a, io, dir) catch return 0;
-    defer {
-        for (items) |item| a.free(item);
-        a.free(items);
-    }
-    return items.len;
+    const raw = (readPrivateFile(a, io, dir, outbox_leaf, max_outbox_bytes) catch return 0) orelse return 0;
+    defer a.free(raw);
+    var entries = OutboxLines{ .lines = std.mem.splitScalar(u8, raw, '\n') };
+    while (entries.next(a)) |_| {}
+    return max_outbox_entries - entries.remaining;
 }
 
 pub fn saveManifest(a: Allocator, io: Io, dir: Io.Dir, chip_sku: []const u8, raw_json: []const u8) !void {
