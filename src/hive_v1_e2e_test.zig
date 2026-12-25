@@ -89,6 +89,161 @@ test "hive v1 protocol: strict zero-lossy 0-ULP validation, 11-key allowlist, an
     try t.expectEqualStrings("{\"a\":{\"b\":2,\"d\":true},\"z\":1}", canon);
 }
 
+test "hive v1 outbox count validates, caps, and preserves the local file" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try t.expectEqual(@as(usize, 0), store.countOutbox(t.allocator, t.io, tmp.dir));
+
+    const file_permissions: std.Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
+    var out: std.Io.Writer.Allocating = .init(t.allocator);
+    defer out.deinit();
+    try out.writer.writeAll(" \t\r\n{invalid}\n \t");
+    try out.writer.writeAll(valid_payload ++ "\r\n");
+    try tmp.dir.writeFile(t.io, .{
+        .sub_path = store.outbox_leaf,
+        .data = out.written(),
+        .flags = .{ .permissions = file_permissions },
+    });
+    try t.expectEqual(@as(usize, 1), store.countOutbox(t.allocator, t.io, tmp.dir));
+
+    for (0..store.max_outbox_entries) |_| try out.writer.writeAll(confirm_payload ++ "\n");
+    try tmp.dir.writeFile(t.io, .{
+        .sub_path = store.outbox_leaf,
+        .data = out.written(),
+        .flags = .{ .permissions = file_permissions },
+    });
+    const read = try store.readOutbox(t.allocator, t.io, tmp.dir);
+    defer {
+        for (read) |entry| t.allocator.free(entry);
+        t.allocator.free(read);
+    }
+    try t.expectEqual(store.max_outbox_entries, read.len);
+    try t.expectEqual(read.len, store.countOutbox(t.allocator, t.io, tmp.dir));
+    const after = try tmp.dir.readFileAlloc(t.io, store.outbox_leaf, t.allocator, .limited(store.max_outbox_bytes));
+    defer t.allocator.free(after);
+    try t.expectEqualStrings(out.written(), after);
+}
+
+fn writeCountFixture(dir: std.Io.Dir, bytes: []const u8) !void {
+    const perms: std.Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
+    try dir.writeFile(t.io, .{ .sub_path = store.outbox_leaf, .data = bytes, .flags = .{ .permissions = perms } });
+}
+
+fn freeOutboxRows(a: std.mem.Allocator, rows: [][]const u8) void {
+    for (rows) |row| a.free(row);
+    a.free(rows);
+}
+
+test "hive v1 outbox advisory count tolerates resource failures without leaks or writes" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const bytes = valid_payload ++ "\n{bad}\n" ++ confirm_payload ++ "\n" ++ valid_payload ++ "\n";
+    try writeCountFixture(tmp.dir, bytes);
+
+    // Discover allocation counts on the exact path, then fail each allocation
+    // point independently. No count may invent a row; allocation schedules
+    // differ because the advisory count does not materialize owned copies.
+    var count_ok = t.FailingAllocator.init(t.allocator, .{});
+    try t.expectEqual(@as(usize, 3), store.countOutbox(count_ok.allocator(), t.io, tmp.dir));
+    try t.expectEqual(count_ok.allocated_bytes, count_ok.freed_bytes);
+    var read_ok = t.FailingAllocator.init(t.allocator, .{});
+    const exact = try store.readOutbox(read_ok.allocator(), t.io, tmp.dir);
+    try t.expectEqual(@as(usize, 3), exact.len);
+    freeOutboxRows(read_ok.allocator(), exact);
+    try t.expectEqual(read_ok.allocated_bytes, read_ok.freed_bytes);
+
+    for (0..count_ok.alloc_index) |i| {
+        var f = t.FailingAllocator.init(t.allocator, .{ .fail_index = i });
+        const count = store.countOutbox(f.allocator(), t.io, tmp.dir);
+        try t.expect(count <= 3);
+        // The raw buffer and its owned copy must both be allocated before
+        // any parsing; failure at either point cannot return a positive count.
+        if (i < 2) try t.expectEqual(@as(usize, 0), count);
+        try t.expect(f.has_induced_failure);
+        try t.expectEqual(f.allocated_bytes, f.freed_bytes);
+    }
+    for (0..read_ok.alloc_index) |i| {
+        var f = t.FailingAllocator.init(t.allocator, .{ .fail_index = i });
+        if (store.readOutbox(f.allocator(), t.io, tmp.dir)) |rows| {
+            defer freeOutboxRows(f.allocator(), rows);
+            try t.expect(rows.len <= 3);
+        } else |err| {
+            try t.expectEqual(error.OutOfMemory, err);
+        }
+        try t.expect(f.has_induced_failure);
+        try t.expectEqual(f.allocated_bytes, f.freed_bytes);
+    }
+
+    const after = try tmp.dir.readFileAlloc(t.io, store.outbox_leaf, t.allocator, .limited(store.max_outbox_bytes));
+    defer t.allocator.free(after);
+    try t.expectEqualStrings(bytes, after);
+}
+
+test "hive v1 outbox count is row count, not unique ID count" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try writeCountFixture(tmp.dir, " \t\r\n{bad}\n");
+    try t.expectEqual(@as(usize, 0), store.countOutbox(t.allocator, t.io, tmp.dir));
+
+    var out: std.Io.Writer.Allocating = .init(t.allocator);
+    defer out.deinit();
+    for (0..store.max_outbox_entries - 1) |_| try out.writer.writeAll(valid_payload ++ "\n{bad}\n");
+    try writeCountFixture(tmp.dir, out.written());
+    try t.expectEqual(store.max_outbox_entries - 1, store.countOutbox(t.allocator, t.io, tmp.dir));
+    try out.writer.writeAll(" \t" ++ confirm_payload ++ "\r\n{bad}\n" ++ valid_payload ++ "\n");
+    try writeCountFixture(tmp.dir, out.written());
+    const rows = try store.readOutbox(t.allocator, t.io, tmp.dir);
+    defer freeOutboxRows(t.allocator, rows);
+    try t.expectEqual(store.max_outbox_entries, rows.len);
+    try t.expectEqual(rows.len, store.countOutbox(t.allocator, t.io, tmp.dir));
+    for (rows[0 .. rows.len - 1]) |row| try t.expectEqualStrings(valid_payload, row);
+    try t.expectEqualStrings(confirm_payload, rows[rows.len - 1]);
+    const after = try tmp.dir.readFileAlloc(t.io, store.outbox_leaf, t.allocator, .limited(store.max_outbox_bytes));
+    defer t.allocator.free(after);
+    try t.expectEqualStrings(out.written(), after);
+}
+
+fn expectUnsafeCountFixture(dir: std.Io.Dir) !void {
+    try t.expectError(error.UnsafeConfig, store.readOutbox(t.allocator, t.io, dir));
+    try t.expectEqual(@as(usize, 0), store.countOutbox(t.allocator, t.io, dir));
+}
+
+test "hive v1 outbox count matches private-file refusal on oversize and POSIX links and permissions" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const bytes = try t.allocator.alloc(u8, store.max_outbox_bytes + 1);
+    defer t.allocator.free(bytes);
+    @memset(bytes, ' ');
+    @memcpy(bytes[0..valid_payload.len], valid_payload);
+    try writeCountFixture(tmp.dir, bytes[0..store.max_outbox_bytes]);
+    try t.expectEqual(@as(usize, 1), store.countOutbox(t.allocator, t.io, tmp.dir));
+    const at_limit = try store.readOutbox(t.allocator, t.io, tmp.dir);
+    defer freeOutboxRows(t.allocator, at_limit);
+    try t.expectEqual(@as(usize, 1), at_limit.len);
+    try writeCountFixture(tmp.dir, bytes);
+    try expectUnsafeCountFixture(tmp.dir);
+
+    if (comptime @import("builtin").os.tag != .windows) {
+        try writeCountFixture(tmp.dir, valid_payload);
+        {
+            const file = try tmp.dir.openFile(t.io, store.outbox_leaf, .{});
+            defer file.close(t.io);
+            try file.setPermissions(t.io, .fromMode(0o644));
+        }
+        try expectUnsafeCountFixture(tmp.dir);
+        try tmp.dir.deleteFile(t.io, store.outbox_leaf);
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "outbox-target", .data = valid_payload, .flags = .{ .permissions = .fromMode(0o600) } });
+        try tmp.dir.symLink(t.io, "outbox-target", store.outbox_leaf, .{});
+        try expectUnsafeCountFixture(tmp.dir);
+        try tmp.dir.deleteFile(t.io, store.outbox_leaf);
+        try tmp.dir.hardLink("outbox-target", tmp.dir, store.outbox_leaf, t.io, .{});
+        try expectUnsafeCountFixture(tmp.dir);
+        const target = try tmp.dir.readFileAlloc(t.io, "outbox-target", t.allocator, .limited(store.max_outbox_bytes));
+        defer t.allocator.free(target);
+        try t.expectEqualStrings(valid_payload, target);
+    }
+}
+
 test "hive v1 e2e: full loop status -> contribute -> submit -> sync -> fetch -> off with zero-PII assertions" {
     var hub = try mock_mod.MockHub.open();
     defer hub.close();
