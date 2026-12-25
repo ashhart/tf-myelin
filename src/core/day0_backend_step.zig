@@ -201,7 +201,7 @@ pub fn forwardToken(b: anytype, cache: anytype, token_id: u32, pos: u32, compute
                 sp.encoder.setBuffer(cache.v_buf, kv_off, 2);
                 sp.encoder.setBuffer(b.attn_out, 0, 3);
                 sp.encoder.setValue(aargs, 4);
-                sp.encoder.dispatchGroups(mtl.Size.of(c.heads, 1, 1), mtl.Size.of(@import("day0_admit.zig").attention_threads, 1, 1));
+                sp.encoder.dispatchGroups(mtl.Size.of(c.heads, 1, 1), mtl.Size.of(@import("tf_myelin_day0_admit").attention_threads, 1, 1));
                 sp.encoder.barrier();
                 if (c.attn_output_gate) {
                     sp.encoder.setPipeline(k.apply_attn_gate);

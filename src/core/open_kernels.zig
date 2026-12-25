@@ -290,6 +290,7 @@ pub const OpenCompileResult = struct {
 };
 
 pub const OpenEvalOutcome = struct {
+    league_witness: ?[64]u8 = null,
     passed_exact: bool = false,
     bit_exact: bool = false,
     verified_rows: VerifiedRows = .{},

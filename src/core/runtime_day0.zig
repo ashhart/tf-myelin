@@ -1,5 +1,7 @@
 //! Day-0 autotuner engine-thread verification, background compilation, and lifecycle reset helpers.
 const std = @import("std");
+const host = @import("root");
+const league = if (@hasDecl(host, "myelin_contributions")) host.myelin_contributions else void;
 const mtl = @import("metal");
 const bench = @import("bench.zig");
 const st = @import("state.zig");
@@ -300,6 +302,9 @@ pub fn stepOnEngineThread(f: anytype, yield_hook: ?bench.YieldHook) bool {
     f.tx.open_mutex.unlock(f.io);
 
     if (installed) {
+        if (league != void and !snap.had_active) {
+            league.promoted(.metal, f.state.policy.chip(), ready.key, ready.genome, outcome);
+        }
         f.day0_tuner.recordPromotion(f.gpa, f.io, ready.target_idx, ready.key, ready.genome, base_ref_us, outcome.candidate_us, total_gain_pct, true);
     } else {
         ready.deinit(f.gpa);

@@ -1,5 +1,7 @@
 //! Cross-vendor CUDA NVRTC Myelin sandbox: 0-ULP GPU memcmp, A-B-B-A event timing, <1ms journal undo, PCKG export.
 const std = @import("std");
+const host = @import("root");
+const league = if (@hasDecl(host, "myelin_contributions")) host.myelin_contributions else void;
 const abi = @import("tf_cuda").abi;
 const Driver = @import("tf_cuda").Driver;
 const Module = @import("tf_cuda").Module;
@@ -13,6 +15,7 @@ const Allocator = std.mem.Allocator;
 pub const max_journal_depth = 8;
 
 pub const EvalOutcome = struct {
+    league_witness: ?[64]u8 = null,
     passed_exact: bool = false,
     bit_exact: bool = false,
     max_abs_err: f32 = 0,
@@ -235,6 +238,7 @@ pub fn verifyAndBenchCuda(
     return .{
         .passed_exact = true,
         .bit_exact = true,
+        .league_witness = if (league != void) league.witness(ref_host, "") else null,
         .baseline_us = base_med,
         .candidate_us = cand_med,
         .gain_pct = gain,
