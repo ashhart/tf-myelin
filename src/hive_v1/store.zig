@@ -312,6 +312,12 @@ pub fn appendOutbox(a: Allocator, io: Io, dir: Io.Dir, payload_json: []const u8)
     try writeOutbox(a, io, dir, next.items);
 }
 
+/// Advisory local telemetry only; never authority to submit, discard, or sync.
+/// Uses the same private-file checks and valid-row cap as readOutbox, without
+/// allocating the returned row copies. Under resource pressure, unreadable files
+/// yield zero and validator failures may omit rows, so this is not a proof that
+/// the outbox is empty or that its rows can all be materialized. A count can
+/// succeed even when readOutbox cannot allocate its owned copies.
 pub fn countOutbox(a: Allocator, io: Io, dir: Io.Dir) usize {
     const raw = (readPrivateFile(a, io, dir, outbox_leaf, max_outbox_bytes) catch return 0) orelse return 0;
     defer a.free(raw);
