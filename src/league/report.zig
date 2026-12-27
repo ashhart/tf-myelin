@@ -50,7 +50,9 @@ pub fn make(comptime backend: Backend, chip: []const u8, key: anytype, g: anytyp
     const op: []const u8 = if (std.mem.eql(u8, @tagName(key.kind), "day0_prefill")) "day0_gqa_prefill" else @tagName(key.kind);
     if (!std.mem.startsWith(u8, op, "day0_") or key.k == 0) return null;
     const quantized = std.mem.startsWith(u8, op, "day0_q");
-    if (!quantized and (key.bits != 0 or key.group != 0)) return null;
+    // The live Metal dispatcher uses bits=16 for BF16. The cache uses bits=0.
+    const bf16 = key.bits == 0 or (backend == .metal and key.bits == 16);
+    if (!quantized and (!bf16 or key.group != 0)) return null;
     var qbuf: [32]u8 = undefined;
     const quant: []const u8 = if (quantized) blk: {
         const bits: u8 = if (key.bits > 0) key.bits else if (backend == .cuda or key.xs) 4 else 8;

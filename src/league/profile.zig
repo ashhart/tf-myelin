@@ -95,6 +95,15 @@ pub fn save(io: Io, dir: Io.Dir, p: Profile) !void {
     try atomic.replace(io);
 }
 
+pub fn lock(io: Io, dir: Io.Dir) !Io.File {
+    return dir.createFile(io, "profile.lock", .{
+        .truncate = false,
+        .lock = .exclusive,
+        .lock_nonblocking = true,
+        .permissions = if (windows) .default_file else .fromMode(0o600),
+    });
+}
+
 pub fn forget(io: Io, dir: Io.Dir) !void {
     try dir.deleteFile(io, leaf);
 }

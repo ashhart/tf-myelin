@@ -3,6 +3,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const store = @import("profile.zig");
 const api = @import("client.zig");
+const invite = @import("invite.zig");
 
 fn eq(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
@@ -10,9 +11,10 @@ fn eq(a: []const u8, b: []const u8) bool {
 
 pub const help =
     \\Contributor league · tensorfold settings hive  /  hive-cli league
+    \\  join                    Pick a nickname interactively
     \\  join NAME --public      Create a nickname and enable automatic contributions
     \\  link --stdin --public   Read an existing website profile key from redirected stdin
-    \\  status [--json]         Show XP, rank, tier, wins, assists and badges
+    \\  score [--json]          Show XP, rank, tier, wins, assists and badges
     \\  off                     Pause contributions on this device
     \\  resume --public         Enable contributions again
     \\  key --export            Write the private website recovery key to redirected stdout
@@ -58,9 +60,15 @@ fn execute(init: std.process.Init, args: []const [:0]const u8) !void {
     const out = Io.File.stdout();
     const cmd = if (args.len == 0) "status" else args[0];
     if (eq(cmd, "--help") or eq(cmd, "help")) return out.writeStreamingAll(io, help);
-    const status = eq(cmd, "status");
+    const status = eq(cmd, "status") or eq(cmd, "score");
     const json = status and args.len == 2 and eq(args[1], "--json");
     const join = eq(cmd, "join");
+    if (join and args.len == 1) {
+        if (store.hubDisabled(init.environ_map)) return error.HubDisabled;
+        if (!invite.interactive(io, init.environ_map)) return error.Usage;
+        _ = try invite.prompt(init, false);
+        return;
+    }
     const link = eq(cmd, "link");
     const off = eq(cmd, "off");
     const unpause = eq(cmd, "resume");
@@ -81,20 +89,13 @@ fn execute(init: std.process.Init, args: []const [:0]const u8) !void {
         else => return err,
     };
     defer dir.close(io);
-    const lock = if (!status and !export_key) try dir.createFile(io, "profile.lock", .{
-        .truncate = false,
-        .lock = .exclusive,
-        .lock_nonblocking = true,
-        .permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600),
-    }) else null;
+    const lock = if (!status and !export_key) try store.lock(io, dir) else null;
     defer if (lock) |file| file.close(io);
     const old = try store.load(a, io, dir);
     const client = api.Client{ .io = io };
     if (join or link) {
-        if (old) |p| if (p.mode != .joining or !join or !eq(args[1], p.nickname)) return error.AlreadyLinked;
-        var secret: store.Key = undefined;
-        defer std.crypto.secureZero(u8, &secret);
-        if (link) {
+        const score = if (link) blk: {
+            if (old != null) return error.AlreadyLinked;
             if (try Io.File.stdin().isTty(io)) return error.RedirectRequired;
             var buf: [128]u8 = undefined;
             defer std.crypto.secureZero(u8, &buf);
@@ -103,21 +104,16 @@ fn execute(init: std.process.Init, args: []const [:0]const u8) !void {
             defer std.crypto.secureZero(u8, input);
             const key = std.mem.trimEnd(u8, input, "\r\n");
             if (!store.validKey(key)) return error.InvalidProfile;
-            secret = key[0..69].*;
-        } else {
-            secret = if (old) |p| p.key[0..69].* else try store.generate(io);
-            if (old == null) try store.save(io, dir, .{ .nickname = args[1], .key = &secret, .mode = .joining });
-        }
-        const score = if (link) try client.me(a, &secret) else client.join(a, &secret, args[1]) catch |err| {
-            if (err == error.Conflict or err == error.Rejected) try store.forget(io, dir);
-            return err;
-        };
-        try store.save(io, dir, .{ .nickname = score.nickname, .key = &secret, .mode = .enabled });
+            const existing = try client.me(a, key);
+            try store.save(io, dir, .{ .nickname = existing.nickname, .key = key, .mode = .enabled });
+            break :blk existing;
+        } else try invite.register(a, client, dir, args[1], old);
         try out.writeStreamingAll(io, "Automatic Hive credit enabled for new Myelin sessions. Back up your profile key with key --export.\n");
         return display(a, io, score, false);
     }
     var p = old orelse return unlinked(io, status or off, json);
     if (forget) {
+        try invite.dismiss(io, dir);
         try store.forget(io, dir);
         return out.writeStreamingAll(io, "Local profile removed. Your website profile remains.\n");
     }

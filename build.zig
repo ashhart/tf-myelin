@@ -35,6 +35,7 @@ pub fn build(b: *std.Build) void {
     hive_routes_mod.addImport("hive_engine", hive_engine_mod);
     _ = b.addModule("native_day0_cuda", .{ .root_source_file = b.path("src/native/day0_cuda.zig") });
     _ = b.addModule("native_day0_metal", .{ .root_source_file = b.path("src/native/day0_metal.zig") });
+    _ = b.addModule("native_muse_glimmer_myelin", .{ .root_source_file = b.path("src/native/muse_glimmer_myelin.zig") });
     _ = b.addModule("native_qwen27_myelin", .{ .root_source_file = b.path("src/native/qwen27_myelin.zig") });
 
     // Operational standalone `hive-cli` executable (installable + cross-compilable to Windows).
@@ -53,6 +54,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run standalone Pure-Zig Myelin & Hive host tests");
 
     const standalone_tests = [_]struct { name: []const u8, path: []const u8 }{
+        .{ .name = "muse-glimmer-bridge", .path = "tests/muse_glimmer_bridge.zig" },
         .{ .name = "hive-v1-e2e", .path = "src/hive_v1_e2e_test.zig" },
         .{ .name = "hive-league", .path = "src/league/test.zig" },
         .{ .name = "cache-io", .path = "src/core/cache_io.zig" },
@@ -139,6 +141,13 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         mod.addImport("hive_engine", hive_engine_mod);
+        if (std.mem.eql(u8, spec.name, "muse-glimmer-bridge")) {
+            const fixture = b.createModule(.{ .root_source_file = b.path("tests/muse_glimmer_fixture.zig") });
+            const bridge = b.createModule(.{ .root_source_file = b.path("src/native/muse_glimmer_myelin.zig") });
+            for ([_][]const u8{ "metal", "engine_api", "tf_myelin_core" }) |name| bridge.addImport(name, fixture);
+            mod.addImport("fixture", fixture);
+            mod.addImport("bridge", bridge);
+        }
         if (std.mem.eql(u8, spec.name, "hive-cli-main")) {
             mod.addImport("tf_myelin_hive_v1", hive_v1_mod);
         }

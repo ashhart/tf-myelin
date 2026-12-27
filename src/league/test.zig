@@ -62,6 +62,16 @@ test "HF_HUB_OFFLINE and missing consent prevent league requests" {
     league.stop();
 }
 
+test "native Metal BF16 wins use the same Hive schema as the canonical cache key" {
+    const ev = Eval{ .league_witness = report.digest("exact rows", "") };
+    const native = report.make(.metal, "Apple M5 Max", MetalKey{ .bits = 16 }, gen, ev);
+    try t.expect(native != null);
+    const cached = report.make(.metal, "Apple M5 Max", MetalKey{}, gen, ev).?;
+    try t.expectEqualStrings(cached.json(), native.?.json());
+    try t.expect(report.make(.metal, "Apple M5 Max", MetalKey{ .bits = 16, .group = 64 }, gen, ev) == null);
+    try t.expect(report.make(.metal, "Apple M5 Max", MetalKey{ .kind = .day0_qmm, .bits = 16 }, gen, ev) == null);
+}
+
 test "only qualifying exact promotions can form a report" {
     const witness = report.digest("synthetic", "fixture");
     for ([_]Eval{ .{}, .{ .passed_exact = false, .league_witness = witness }, .{ .bit_exact = false, .league_witness = witness }, .{ .candidate_us = 99, .league_witness = witness }, .{ .baseline_us = std.math.nan(f64), .league_witness = witness } }) |ev| try t.expect(report.make(.metal, "Apple M5", MetalKey{}, gen, ev) == null);
@@ -140,4 +150,121 @@ test "automatic reports follow the linked identity and recheck consent before de
         try t.expect(!league.active());
         try t.expectEqual(@as(usize, 1), Sink.calls);
     }
+}
+
+const invite = @import("invite.zig");
+const JoinFixture = struct {
+    io: std.Io,
+    calls: usize = 0,
+    fail_once: bool = false,
+    key: ?profile.Key = null,
+
+    pub fn join(self: *@This(), a: std.mem.Allocator, key: []const u8, name: []const u8) !api.Score {
+        self.calls += 1;
+        try t.expect(profile.validKey(key));
+        if (std.mem.eql(u8, name, "Taken")) return error.Conflict;
+        if (std.mem.eql(u8, name, "Reserved")) return error.Rejected;
+        if (self.key) |saved| try t.expectEqualStrings(&saved, key);
+        self.key = key[0..69].*;
+        if (self.fail_once) {
+            self.fail_once = false;
+            return error.LeagueUnavailable;
+        }
+        return .{ .nickname = try a.dupe(u8, name), .tier = "Rookie", .wins = 0, .assists = 0, .points = 0, .pending = 0, .place = null, .badges = &.{} };
+    }
+
+    fn run(self: *@This(), a: std.mem.Allocator, dir: std.Io.Dir, data: []const u8, automatic: bool, out: *std.Io.Writer.Allocating) !bool {
+        var in = std.Io.Reader.fixed(data);
+        return invite.ask(a, self, dir, automatic, &in, &out.writer);
+    }
+};
+
+test "first run: pressing Enter or declining never contacts the league and persists across runs" {
+    for ([_][]const u8{ "\n", "Lyra\n\n", "Lyra\nno\n", "Lyra\nmaybe\n" }) |data| {
+        var tmp = t.tmpDir(.{});
+        defer tmp.cleanup();
+        var arena = std.heap.ArenaAllocator.init(t.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        var out: std.Io.Writer.Allocating = .init(a);
+        var hub = JoinFixture{ .io = t.io };
+        try t.expect(!try hub.run(a, tmp.dir, data, true, &out));
+        const size = out.written().len;
+        try t.expect(std.mem.indexOf(u8, out.written(), "+100 XP") != null);
+        try t.expect(!try hub.run(a, tmp.dir, "Lyra\ny\n", true, &out));
+        try t.expectEqual(size, out.written().len);
+        try t.expectEqual(0, hub.calls);
+        try t.expect(try profile.load(a, t.io, tmp.dir) == null);
+        try t.expect(try hub.run(a, tmp.dir, "Lyra\ny\n", false, &out));
+        try t.expectEqual(1, hub.calls);
+    }
+}
+
+test "first run: invalid and taken names can be retried, only a confirmed nickname is saved" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.Io.Writer.Allocating = .init(a);
+    var hub = JoinFixture{ .io = t.io };
+    try t.expect(try hub.run(a, tmp.dir, "7\nA B\nTaken\ny\nReserved\ny\n  Vega_9 \r\nYES\r\n", true, &out));
+    try t.expectEqual(3, hub.calls);
+    const p = (try profile.load(a, t.io, tmp.dir)).?;
+    try t.expectEqualStrings("Vega_9", p.nickname);
+    try t.expectEqual(.enabled, p.mode);
+    try t.expect(std.mem.indexOf(u8, out.written(), "Vega_9 · Rookie · 0 XP") != null);
+    try t.expect(std.mem.indexOf(u8, out.written(), p.key) == null);
+    const size = out.written().len;
+    for ([_]profile.Mode{ .enabled, .paused, .joining }) |mode| {
+        try profile.save(t.io, tmp.dir, .{ .nickname = p.nickname, .key = p.key, .mode = mode });
+        try t.expect(!try hub.run(a, tmp.dir, "Other\ny\n", true, &out));
+        try t.expectEqual(mode, (try profile.load(a, t.io, tmp.dir)).?.mode);
+    }
+    try t.expectEqual(size, out.written().len);
+    try t.expectEqual(3, hub.calls);
+}
+
+test "first run: EOF, other Hive preferences and damaged profiles fail closed" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.Io.Writer.Allocating = .init(a);
+    var hub = JoinFixture{ .io = t.io };
+    try t.expectError(error.EndOfStream, hub.run(a, tmp.dir, "Lyra\ny", true, &out));
+    {
+        const guard = try profile.lock(t.io, tmp.dir);
+        defer guard.close(t.io);
+        try t.expectError(error.WouldBlock, hub.run(a, tmp.dir, "Lyra\ny\n", true, &out));
+    }
+    const size = out.written().len;
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "hive-v1.json", .data = "{}" });
+    try t.expect(!try hub.run(a, tmp.dir, "Lyra\ny\n", true, &out));
+    try tmp.dir.deleteFile(t.io, "hive-v1.json");
+    const broken = try tmp.dir.createFile(t.io, "league-v1.json", .{ .permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600) });
+    broken.close(t.io);
+    try t.expectError(error.InvalidProfile, hub.run(a, tmp.dir, "Lyra\ny\n", true, &out));
+    try t.expectEqual(size, out.written().len);
+    try t.expectEqual(0, hub.calls);
+}
+
+test "first run: connection loss keeps the same key for an explicit retry and no automatic consent" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.Io.Writer.Allocating = .init(a);
+    var hub = JoinFixture{ .io = t.io, .fail_once = true };
+    try t.expectError(error.LeagueUnavailable, hub.run(a, tmp.dir, "Lyra\ny\n", true, &out));
+    const p = (try profile.load(a, t.io, tmp.dir)).?;
+    try t.expectEqual(.joining, p.mode);
+    try t.expect(!try hub.run(a, tmp.dir, "Lyra\ny\n", true, &out));
+    try t.expectEqual(1, hub.calls);
+    _ = try invite.register(a, &hub, tmp.dir, "Lyra", p);
+    try t.expectEqual(.enabled, (try profile.load(a, t.io, tmp.dir)).?.mode);
+    try t.expectEqual(2, hub.calls);
+    try t.expect(std.mem.indexOf(u8, out.written(), p.key) == null);
 }

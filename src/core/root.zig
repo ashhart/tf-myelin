@@ -27,6 +27,7 @@ pub const day0_backend = @import("day0_backend.zig");
 pub const tx = @import("tx.zig");
 pub const json = @import("json.zig");
 pub const scheduler = @import("scheduler.zig");
+pub const metalHook = @import("metal_hook.zig").hook;
 pub const runtime = @import("runtime.zig");
 
 pub const Phase = genome.Phase;

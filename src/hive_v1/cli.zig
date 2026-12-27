@@ -24,7 +24,8 @@ pub const help =
     \\  help                                       Show this help
     \\
     \\optional contributor league:
-    \\  join NAME --public | link --stdin --public | resume --public | key --export | forget
+    \\  join (interactive) | join NAME --public | score [--json]
+    \\  link --stdin --public | resume --public | key --export | forget
     \\
     \\environment:
     \\  TF_HIVE_URL       Hub origin override (default https://tensorfold.dev; loopback HTTP allowed)
@@ -49,7 +50,7 @@ fn eq(a: []const u8, b: []const u8) bool {
 }
 
 fn isLeagueSubcommand(cmd: []const u8) bool {
-    return eq(cmd, "join") or eq(cmd, "link") or eq(cmd, "resume") or eq(cmd, "key") or eq(cmd, "forget");
+    return eq(cmd, "score") or eq(cmd, "join") or eq(cmd, "link") or eq(cmd, "resume") or eq(cmd, "key") or eq(cmd, "forget");
 }
 
 fn parseArgs(args: []const []const u8) !Parsed {
@@ -201,9 +202,11 @@ fn execute(
             try writeStatus(a, out, parsed.json, cfg, eff, local_only, hub_url, chip, outbox_pending, league_mode, league_nick);
         },
         .off => {
-            if (store.openPrivateDir(io, loc, false)) |dir_val| {
+            if (store.openPrivateDir(io, loc, true)) |dir_val| {
                 var dir = dir_val;
                 defer dir.close(io);
+                const lock = try league_profile.lock(io, dir);
+                defer lock.close(io);
                 var cfg = store.loadConfig(a, io, dir) catch store.Config{};
                 cfg.mode = .off;
                 try store.saveConfig(a, io, dir, cfg);
@@ -211,7 +214,7 @@ fn execute(
                     if (lp.mode == .enabled) {
                         var paused = lp;
                         paused.mode = .paused;
-                        league_profile.save(io, dir, paused) catch {};
+                        try league_profile.save(io, dir, paused);
                     }
                 }
             } else |err| switch (err) {

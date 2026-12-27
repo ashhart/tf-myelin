@@ -23,6 +23,18 @@ zig build -Dmyelin=true -Dmyelin-path=/path/to/tf-myelin
 sh install.sh --with-myelin
 ```
 
+## Join the Hive
+
+The first time a compatible TensorFold server starts Myelin in a foreground terminal, it offers a public nickname. Press Enter to skip and stay private. To join, choose a nickname and confirm with **y**. The profile applies to this session and later sessions on this device. You can also run `tensorfold settings hive join` or `hive-cli league join` later.
+
+A verified discovery earns **100 XP**, the Spark badge and Scout rank. Confirm a winning schedule for **25 XP** and the Witness badge. An independent confirmation is required before points are awarded. Use `tensorfold settings hive score` to see your progress. Your profile also works in [daily Hive Relay](https://tensorfold.dev/myelin#daily). Keep your recovery key private and export it only to a protected destination.
+
+Your nickname and statistics are public. Only qualifying synthetic Day-0 kernel results are shared automatically, including chip type, operation, shape, quantization, schedule parameters, timings and verification digests. Prompts, model names and weights stay private. Joining does not enable anonymous sync or downloads. Run `tensorfold settings hive off` to pause. Existing profiles and Hive preferences, unattended jobs, custom Hive directories or endpoints, `HF_HUB_OFFLINE=1` and confidential sessions skip the invitation.
+
+## Muse Glimmer on Metal
+
+With a compatible TensorFold host and `--myelin`, Muse Glimmer runs idle BF16 matrix-vector experiments at the loaded MLP dimensions. Inspect `/v1/myelin/status` for activity and verified schedules. The results describe synthetic kernels. Native BF16, EXL3 and Q4_K inference keeps its original dispatch and arithmetic. A serving speedup needs a separate matched device measurement.
+
 ## Canonical Hive v1 CLI
 
 ```sh
@@ -37,6 +49,7 @@ Optional contributor league (separate explicit opt-in):
 
 ```sh
 tensorfold settings hive join Nova_7 --public
+tensorfold settings hive score --json
 tensorfold settings hive link --stdin --public
 tensorfold settings hive resume --public
 tensorfold settings hive key --export

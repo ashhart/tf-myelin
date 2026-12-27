@@ -15,3 +15,12 @@ pub const stop = reporter.stop;
 pub const active = reporter.active;
 pub const witness = reporter.witness;
 pub const promoted = reporter.promoted;
+
+/// Called only after a Myelin API has actually been attached to a foreground server.
+pub fn firstRun(init: @import("std").process.Init, confidential: bool) void {
+    const invite = @import("league/invite.zig");
+    if (confidential or store.hubDisabled(init.environ_map) or reporter.active()) return;
+    if (init.environ_map.get("TF_HIVE_DIR") != null or init.environ_map.get("TF_HIVE_URL") != null) return;
+    if (!invite.interactive(init.io, init.environ_map)) return;
+    if (invite.prompt(init, true) catch return) league.start(init, confidential);
+}

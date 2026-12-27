@@ -166,6 +166,19 @@ fn observeAndDispatchKey(
         }
         return .{ .pipe = baseline };
     }
+    addTarget(m, key, source_text, baseline, 1);
+    return .{ .pipe = baseline };
+}
+
+/// Register a synthetic idle test before starting the compiler. It has no
+/// inference dispatches, and holds a borrowed baseline until runtime teardown.
+pub fn idleGemv(m: *rt.Myelin, k: u32, n: u32, source: []const u8, baseline: mtl.Pipeline) void {
+    const key: open.OpenKey = .{ .kind = .day0_gemv, .k = k, .n = n, .xs = false, .bits = 16, .group = 0 };
+    for (m.tx.open_targets[0..m.tx.open_count]) |*target| if (std.meta.eql(target.key, key)) return;
+    addTarget(m, key, source, baseline, 0);
+}
+
+fn addTarget(m: *rt.Myelin, key: open.OpenKey, source_text: []const u8, baseline: mtl.Pipeline, calls: u64) void {
     var added_day0 = false;
     m.tx.open_mutex.lockUncancelable(m.io);
     if (m.tx.open_count < open.max_open_kernels) {
@@ -180,7 +193,7 @@ fn observeAndDispatchKey(
             .baseline_source = owned,
             .base_sha256 = sha,
             .active_sha256 = sha,
-            .calls = .init(1),
+            .calls = .init(calls),
             .base_tgem = @intCast(baseline.staticThreadgroupBytes()),
             .active_tgem = @intCast(baseline.staticThreadgroupBytes()),
             .base_occ = @intCast(baseline.maxThreads()),
@@ -192,7 +205,6 @@ fn observeAndDispatchKey(
     }
     m.tx.open_mutex.unlock(m.io);
     if (added_day0) m.signalBg();
-    return .{ .pipe = baseline };
 }
 
 /// Lock-free engine-thread check whether `(kind, k, n, xs)` is already registered in the Open Kernel table.
