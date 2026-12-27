@@ -1,11 +1,12 @@
 //! Single-writer local pilot adapter: atomic checkpoint before acknowledgement.
-//! Reuse private journal file I/O. The pilot has no transport, background
-//! process, no public enrollment, no authentication or power-loss guarantee.
+//! Uses private journal files. Transport, background workers, public enrollment,
+//! authentication of peers and power-loss durability are outside this pilot.
 //! At scale use transactional/append-only storage rather than rewriting an
 //! entire checkpoint on every claim. Caller must own an exclusive private dir.
 const std = @import("std");
 const protocol = @import("hive_work_protocol.zig");
 const jr = @import("hive_journal.zig");
+const admission = @import("hive_artifact_admission.zig");
 pub fn Local(comptime capacity: usize) type {
     if (capacity > 1024) @compileError("local pilot queue too large");
     return struct {
@@ -33,8 +34,20 @@ pub fn Local(comptime capacity: usize) type {
             return key;
         }
         pub fn claim(self: *Self, p: protocol.Policy, permit: protocol.LocalPermit, now: u64, ttl: u64) !?protocol.Lease {
+            return self.claimMatching(p, permit, now, ttl, null);
+        }
+        pub fn addSigned(self: *Self, catalog: admission.Catalog, p: protocol.Policy, payload: []const u8, pk: []const u8, signature: []const u8) !protocol.Digest {
+            return self.add(try admission.admit(catalog, p, payload, pk, signature), p);
+        }
+        pub fn claimChecked(self: *Self, catalog: admission.Catalog, local: admission.ModelIdentity, p: protocol.Policy, permit: protocol.LocalPermit, now: u64, ttl: u64) !?protocol.Lease {
+            return self.claimMatching(p, try admission.permit(catalog, local, permit), now, ttl, catalog.work);
+        }
+        fn claimMatching(self: *Self, p: protocol.Policy, permit: protocol.LocalPermit, now: u64, ttl: u64, allowed: ?[]const protocol.Digest) !?protocol.Lease {
             var next = self.state;
-            const lease = try next.claim(p, permit, now, ttl);
+            const lease = next.claimMatching(p, permit, now, ttl, allowed) catch |err| {
+                self.state.last_tick = next.last_tick;
+                return err;
+            };
             if (lease != null) {
                 try self.commit(&next);
             } else {
@@ -44,7 +57,10 @@ pub fn Local(comptime capacity: usize) type {
         }
         pub fn submit(self: *Self, lease: protocol.Lease, result: protocol.Result, now: u64) !protocol.Submission {
             var next = self.state;
-            const status = try next.submit(lease, result, now);
+            const status = next.submit(lease, result, now) catch |err| {
+                self.state.last_tick = next.last_tick;
+                return err;
+            };
             if (status == .recorded_unverified) {
                 try self.commit(&next);
             } else {

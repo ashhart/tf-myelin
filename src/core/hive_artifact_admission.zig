@@ -61,5 +61,5 @@ pub fn addSigned(comptime capacity: usize, book: *protocol.Book(capacity), catal
     return book.add(try admit(catalog, policy, payload, public_key, signature), policy);
 }
 pub fn claimChecked(comptime capacity: usize, book: *protocol.Book(capacity), catalog: Catalog, local: ModelIdentity, policy: protocol.Policy, p: protocol.LocalPermit, now: u64, ttl: u64) !?protocol.Lease {
-    return book.claim(policy, try permit(catalog, local, p), now, ttl);
+    return book.claimMatching(policy, try permit(catalog, local, p), now, ttl, catalog.work);
 }

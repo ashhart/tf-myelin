@@ -126,6 +126,10 @@ pub fn Book(comptime capacity: usize) type {
             return key;
         }
         pub fn claim(self: *Self, policy: Policy, permit: LocalPermit, now: u64, ttl: u64) !?Lease {
+            return self.claimMatching(policy, permit, now, ttl, null);
+        }
+        /// For jobs from a catalog, recheck current approvals before issuing a lease.
+        pub fn claimMatching(self: *Self, policy: Policy, permit: LocalPermit, now: u64, ttl: u64, allowed: ?[]const Digest) !?Lease {
             try self.advance(now);
             if (!policy.enabled or ttl == 0 or ttl > policy.max_lease_ticks) return error.NotAllowed;
             const expires = std.math.add(u64, now, ttl) catch return error.ClockOverflow;
@@ -133,6 +137,11 @@ pub fn Book(comptime capacity: usize) type {
                 if (r.status == .submitted or (r.status == .leased and now < r.expires)) continue;
                 r.work.validate(policy) catch continue;
                 if (!permit.allows(r.work, policy)) continue;
+                if (allowed) |jobs| {
+                    for (jobs) |key| {
+                        if (std.mem.eql(u8, &key, &r.key)) break;
+                    } else continue;
+                }
                 r.epoch = std.math.add(u64, r.epoch, 1) catch return error.EpochOverflow;
                 r.peer = permit.peer;
                 r.expires = expires;

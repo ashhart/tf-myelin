@@ -32,6 +32,18 @@ transactions and authenticated transport remain future gates. The snapshot
 pilot is bounded <=1024 records; larger deployments need append-only/WAL or
 transactional storage, not rewriting the entire catalogue on every claim.
 
+For catalog jobs use `Local.addSigned` and `Local.claimChecked`. A claim
+checks current job approval even after a restart. Removing a digest stops
+new claims for that job. An empty list allows none. The lower-level
+`add` and `claim` methods are for trusted local use only. This pilot
+does not start workers or retract work already in progress.
+
+Rejected scheduler operations advance the in-process clock as they do in
+the in-memory book. They do not persist a checkpoint. Failed writes leave
+the book unchanged. Pass a trusted minimum tick when reopening a book.
+Joining the contributor league does not opt anyone into this pilot.
+A receipt in this book earns no XP and cannot activate a kernel.
+
 Focused tests cover default-off/foreground/thermal/model/env refusal,
 canonical identity, unsupported data/work tracks, bounds and overflow,
 policy tightening, lease expiry/retry and duplicate mismatch, corruption,
