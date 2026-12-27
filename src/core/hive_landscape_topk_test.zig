@@ -199,7 +199,23 @@ test "topK returns OOM safely and performs only required output allocation" {
     const replay = try land.recommendForEnv(t.allocator, env_a, 16);
     defer t.allocator.free(replay);
     try equal(base, replay);
-    std.debug.print("64/128 cap16 cumulative allocator bytes base={d} candidate={d}; allocs {d}->{d}\n", .{
-        base_count.allocated_bytes, head_count.allocated_bytes, base_count.allocations, head_count.allocations,
-    });
+    try t.expect(base_count.allocations > head_count.allocations);
+}
+
+test "full landscape preserves the ordered prefix of a tie across the recommendation limit" {
+    var land = Landscape.init(t.allocator, t.io);
+    defer land.deinit();
+    try fill(&land, ls.max_allele_records, ls.max_pair_records);
+    const top = try land.recommendForEnv(t.allocator, env_a, std.math.maxInt(usize));
+    defer t.allocator.free(top);
+    try t.expectEqual(@as(usize, 16), top.len);
+    // The best score repeats every 31 alleles. Recorded pairs only involve the first three.
+    for (top, 0..) |rec, i| {
+        try t.expectEqual(ls.RecommendationKind.untested_promising_pair, rec.kind);
+        try t.expectEqual(@as(i32, 260), rec.score_bps);
+        try t.expectEqualStrings(if (i < 15) "a_0030" else "a_0061", rec.allele_a);
+        var id: [16]u8 = undefined;
+        const expected = if (i < 15) 61 + 31 * i else 92;
+        try t.expectEqualStrings(try std.fmt.bufPrint(&id, "a_{d:0>4}", .{expected}), rec.allele_b.?);
+    }
 }
